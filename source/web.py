@@ -13,72 +13,120 @@ MAIN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "main.py")
 MAX_APK_BYTES = 500 * 1024 * 1024
 SCAN_TIMEOUT = 600
 
-PAGE = """<!DOCTYPE html>
+PAGE = r"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AndroScope</title>
 <style>
-  :root { color-scheme: light dark; }
-  body { font: 16px/1.5 system-ui, sans-serif; max-width: 60rem; margin: 2rem auto; padding: 0 1rem; }
-  section { border: 1px solid #8886; border-radius: 8px; padding: 0 1rem 1rem; margin-top: 1rem; }
-  p { margin: .25rem 0; overflow-wrap: anywhere; white-space: pre-wrap; }
-  .finding { background: #f59e0b33; border-left: 4px solid #d97706; padding: .25rem .5rem; }
+  :root { color-scheme: light dark; --bg: #f5f6f8; --card: #fff; --text: #17191c; --muted: #646b75;
+          --line: #e3e6ea; --accent: #4f46e5; --warn: #d97706; --secret: #dc2626; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #0f1115; --card: #181b21; --text: #e8eaed; --muted: #9aa2ad; --line: #2a2f37; --accent: #818cf8; }
+  }
+  body { font: 15px/1.5 system-ui, sans-serif; background: var(--bg); color: var(--text);
+         max-width: 44rem; margin: 0 auto; padding: 3rem 1rem; }
+  header { text-align: center; }
+  h1 { margin: 0; font-size: 2rem; letter-spacing: -.02em; }
+  header p, .note { color: var(--muted); }
+  .drop { position: relative; display: block; margin: 2rem 0 1rem; padding: 2.5rem 1rem; text-align: center;
+          background: var(--card); border: 2px dashed var(--line); border-radius: 16px; }
+  .drop:hover, .drop:focus-within { border-color: var(--accent); }
+  .drop strong { display: block; color: var(--accent); font-size: 1.1rem; }
+  .drop input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+  #status { text-align: center; font-weight: 600; min-height: 1.5em; }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+            padding: .5rem 1.25rem 1rem; margin-top: 1rem; }
+  h2 { display: flex; justify-content: space-between; align-items: center; font-size: 1.05rem; }
+  h2 span { font-size: .8rem; font-weight: 600; color: var(--muted); border: 1px solid var(--line);
+            border-radius: 99px; padding: .1rem .6rem; }
+  p { margin: .4rem 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+  .finding { border-left: 3px solid var(--warn); border-radius: 4px; padding: .4rem .75rem;
+             background: color-mix(in srgb, var(--warn) 9%, transparent); }
+  .finding.secret { border-color: var(--secret); background: color-mix(in srgb, var(--secret) 9%, transparent); }
+  .finding small { display: block; color: var(--muted); }
 </style>
 </head>
 <body>
-<h1>AndroScope</h1>
-<form>
-  <label>APK file <input type="file" accept=".apk" required></label>
-  <button>Scan</button>
-</form>
+<header>
+  <h1>AndroScope</h1>
+  <p>Check an Android app for common security problems.</p>
+</header>
+<label class="drop">
+  <strong>Choose an APK or drop it here</strong>
+  <span class="note">The scan starts right away. The file stays on this computer.</span>
+  <input type="file" accept=".apk">
+</label>
 <p id="status" role="status"></p>
 <main></main>
 <script>
-const form = document.querySelector('form'), input = form.querySelector('input'),
-      button = form.querySelector('button'), status = document.getElementById('status'),
+const input = document.querySelector('input'), status = document.getElementById('status'),
       results = document.querySelector('main');
 const SECTIONS = [['Scanning strings.xml', 'Strings'], ['Analyzing AndroidManifest', 'Manifest'],
                   ['[Crypto Check]', 'Code'], ['[Signature Check]', 'Signature']];
-const FINDING = /^(Warning|Error)|Potential issue|\\[Weak Crypto|\\[Hardcoded Secret/;
+const FINDING = /^(Warning|Error|Unable)|Potential issue|\[Weak Crypto|\[Hardcoded Secret/;
+const SECRET = /Potential issue|\[Hardcoded Secret/;
+const PROGRESS = /^(Decompiling APK|APK decompiled)/;
 
 // textContent only: the report holds text taken from the APK, which is untrusted.
-function add(parent, tag, text) {
+function add(parent, tag, text, className = '') {
   const element = parent.appendChild(document.createElement(tag));
   element.textContent = text;
+  element.className = className;
   return element;
 }
 
 function show(report) {
-  let box;
-  const progress = /^(Decompiling APK|APK decompiled)/;
-  for (const line of report.split('\\n').filter(line => line.trim() && !progress.test(line))) {
-    const section = SECTIONS.find(([start]) => line.startsWith(start));
-    if (section || !box) {
-      box = add(results, 'section', '');
-      add(box, 'h2', section ? section[1] : 'General');
+  let box, badge, last, count;
+  function open(title) {
+    box = add(results, 'section', '');
+    const heading = add(box, 'h2', title);
+    badge = add(heading, 'span', '0 issues');
+    count = 0;
+    last = null;
+  }
+  for (const line of report.split('\n')) {
+    const text = line.trim();
+    if (!text || PROGRESS.test(text)) continue;
+    const section = SECTIONS.find(([start]) => text.startsWith(start));
+    if (section) {
+      open(section[1]);
+      continue;
     }
-    const p = add(box, 'p', line);
-    if (FINDING.test(line.trim())) p.className = 'finding';
+    if (!box) open('General');
+    if (last && line.startsWith('   ')) {
+      add(last, 'small', text);
+    } else if (FINDING.test(text)) {
+      const shown = text.replace(/^(- |Warning: |\[Weak Crypto Detected\] |\[Hardcoded Secret\] )/, '');
+      last = add(box, 'p', shown, SECRET.test(text) ? 'finding secret' : 'finding');
+      badge.textContent = ++count + (count === 1 ? ' issue' : ' issues');
+    } else {
+      add(box, 'p', text, 'note');
+      last = null;
+    }
   }
 }
 
-form.onsubmit = async event => {
-  event.preventDefault();
+input.onchange = async () => {
+  const file = input.files[0];
+  if (!file) return;
   results.replaceChildren();
-  button.disabled = true;
-  status.textContent = 'Scanning. Large apps can take a few minutes.';
+  input.disabled = true;
+  status.textContent = 'Scanning ' + file.name + '. Large apps can take a few minutes.';
   try {
-    const response = await fetch('/scan', {method: 'POST', headers: {'X-AndroScope': '1'}, body: input.files[0]});
+    const response = await fetch('/scan', {method: 'POST', headers: {'X-AndroScope': '1'}, body: file});
     const text = await response.text();
     if (!response.ok) throw new Error(text);
     show(text);
-    status.textContent = results.querySelectorAll('.finding').length + ' highlighted findings.';
+    const total = results.querySelectorAll('.finding').length;
+    status.textContent = file.name + ': ' + total + (total === 1 ? ' issue found.' : ' issues found.');
   } catch (error) {
-    status.textContent = 'Scan failed: ' + error.message;
+    status.textContent = 'Scan failed.';
+    add(results, 'section', '').appendChild(document.createElement('p')).textContent = error.message;
   }
-  button.disabled = false;
+  input.disabled = false;
+  input.value = '';
 };
 </script>
 </body>
