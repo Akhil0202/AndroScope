@@ -1,13 +1,16 @@
 # AndroScope
 AndroScope is an android vulnerability assessment tool that can find plenty of vulnerabilities present in the android app.
 
-Currently, it finds the following vulnerabilities:
-  - Any hardcoded secrets, firebase URL, or API key present in strings.xml (matched by resource name, and by value for common key formats).
-  - Finds common key formats hardcoded in the app's code.
-  - Flags risky application settings: debuggable, allowBackup and usesCleartextTraffic.
-  - Lists permissions present in the APK's manifest file and lists the exported components.
-  - Checks if the app has implemented any weak cryptographic or hashing algorithm like DES, XOR, AES in ECB mode, MD5, or SHA1 just to name a few.
-  - Analyzes if the app is signed using only V1, or V2 and later.
+Each finding has a severity (High, Medium, Low or Info) and, where it helps, how to fix it.
+
+  - Secrets: strings.xml, code, assets, resources and native libraries.
+  - Network: TrustManagers, host name verifiers and WebViews that accept bad certificates; network security config.
+  - Crypto: weak algorithms, ECB mode, hardcoded keys and IVs, predictable random numbers.
+  - WebView: JavaScript interfaces, JavaScript and file URL access.
+  - Manifest: risky flags and permissions, exposed components, deep links, weak custom permissions, old minSdkVersion.
+  - Signature: V1-only or invalid signing.
+
+Code checks are pattern based. They can miss issues and raise false alarms, so confirm findings by hand.
 
 Expanding the vulnerabilities list slowly.
 
@@ -15,6 +18,8 @@ Expanding the vulnerabilities list slowly.
 Requires Python 3, with `apktool` and `apksigner` on your PATH.
 
     python source/main.py path/to/app.apk
+
+Add `--json` for machine-readable output.
 
 Or use the web page: run this, open http://127.0.0.1:8000 and upload an APK.
 

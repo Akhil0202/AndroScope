@@ -3,7 +3,9 @@ import re
 import shutil
 import subprocess
 
-from strings_check import SECRET_VALUE_PATTERNS
+from code_check import check_methods
+from findings import finding
+from strings_check import SECRET_FIX, SECRET_VALUE_PATTERNS
 
 WEAK_ALGOS = {
     'md5': 'MD5 is weak due to collision vulnerabilities. An attacker might generate collisions to forge data or signatures.',
@@ -72,11 +74,9 @@ def find_secrets(line):
 
 def analyze_crypto(smali_dirs, app_package_prefix=None):
     """
-    Scan the smali directories for weak cryptographic algorithms and hardcoded secrets.
-    Library folders are skipped, except the app's own package.
+    Scan the app's smali code. Library folders are skipped, except the app's own package.
     """
-    print("\n[Crypto Check] Analyzing smali code for weak cryptographic algorithms and secrets...")
-    found = False
+    results = []
     scanned = skipped = 0
     walk = ((smali_dir, entry) for smali_dir in smali_dirs for entry in os.walk(smali_dir))
     for smali_dir, (root_dir, dirs, files) in walk:
@@ -89,42 +89,40 @@ def analyze_crypto(smali_dirs, app_package_prefix=None):
             if relative.startswith(LIBRARY_DIRS) and not own:
                 skipped += 1
                 continue
+            name = f"{os.path.basename(smali_dir)}/{relative}"
             try:
                 with open(file_path, 'r', encoding='utf-8', errors='ignore') as f:
                     lines = f.readlines()
             except Exception as e:
-                print(f"Error reading file {file_path}: {e}")
+                results.append(finding("Medium", "Code", f"File could not be checked: {e}", name))
                 continue
             scanned += 1
-            for idx, line in enumerate(lines):
+            for idx, line in enumerate(lines, 1):
                 for label, value in find_secrets(line):
-                    found = True
-                    print(f"\n[Hardcoded Secret] {label} found in file: {file_path} (line {idx+1}): {value}")
+                    results.append(finding("High", "Secrets", f"{label}: {value}", f"{name}:{idx}", SECRET_FIX))
                 for algo in find_weak_algos(line):
-                    found = True
-                    print(f"\n[Weak Crypto Detected] '{algo.upper()}' found in file: {file_path} (line {idx+1})")
-                    print(f"   Explanation: {WEAK_ALGOS[algo]}")
                     keys = KEY_REGEX.findall(line)
-                    if keys:
-                        print("   Potential key(s) found:")
-                        for k in keys:
-                            print(f"      {k}")
-    print(f"\nScanned {scanned} smali files, skipped {skipped} library files.")
-    if not scanned:
-        print("Warning: no app code was scanned, so this is not a clean result.")
-    elif not found:
-        print("No weak cryptographic algorithms or secrets were detected in the scanned code.")
+                    title = WEAK_ALGOS[algo] + (f" Potential key(s): {', '.join(keys)}" if keys else "")
+                    results.append(finding("Medium", "Crypto", f"{algo.upper()}: {title}", f"{name}:{idx}",
+                                           "Use AES-GCM for encryption and SHA-256 or better for hashing."))
+            results += check_methods(lines, name)
+    if scanned:
+        results.append(finding("Info", "Code", f"Scanned {scanned} smali files, skipped {skipped} library files."))
+    else:
+        results.append(finding("Medium", "Code", "No app code was scanned, so this is not a clean result."))
+    return results
 
 def check_apk_signing(apk_path):
     """
     Uses the 'apksigner' tool to check the APK's signing scheme.
     Reports if only V1 signing is used, which is less secure than V2/V3.
     """
-    print("\n[Signature Check] Checking APK signing scheme...")
+    def result_of(severity, title, fix=""):
+        return [finding(severity, "Signature", title, "", fix)]
+
     apksigner = shutil.which('apksigner')
     if apksigner is None:
-        print("Error: apksigner tool not found. Please ensure it is installed and available in your PATH.")
-        return
+        return result_of("Medium", "Signature not checked: apksigner was not found on your PATH.")
     try:
         result = subprocess.run(
             [apksigner, 'verify', '--verbose', os.path.abspath(apk_path)],
@@ -134,19 +132,18 @@ def check_apk_signing(apk_path):
             errors='replace'
         )
         if result.returncode != 0:
-            print("Warning: APK signature verification failed:")
-            print((result.stdout + result.stderr).strip())
-            return
+            return result_of("High", "APK signature verification failed: "
+                             + (result.stdout + result.stderr).strip())
 
         # Lines look like: "Verified using v2 scheme (APK Signature Scheme v2): true"
         schemes = set(re.findall(r'^Verified using (v[\d.]+) scheme.*: true\s*$',
                                  result.stdout, re.MULTILINE))
 
         if schemes & {'v2', 'v3', 'v3.1'}:
-            print("APK uses V2 (or later) signing, which is considered secure.")
-        elif 'v1' in schemes:
-            print("Warning: APK uses only V1 signing, which is insecure compared to V2/V3.")
-        else:
-            print("Unable to determine the signature scheme from apksigner output.")
+            return result_of("Info", "APK uses V2 (or later) signing, which is considered secure.")
+        if 'v1' in schemes:
+            return result_of("High", "APK uses only V1 signing, which is insecure compared to V2/V3.",
+                             "Sign with APK Signature Scheme v2 or later.")
+        return result_of("Medium", "Unable to determine the signature scheme from apksigner output.")
     except Exception as e:
-        print(f"Error checking APK signature: {e}")
+        return result_of("Medium", f"Signature not checked: {e}")

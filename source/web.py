@@ -2,7 +2,6 @@
 """Local web page for AndroScope: python source/web.py, then open http://127.0.0.1:8000"""
 import argparse
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -42,10 +41,14 @@ PAGE = r"""<!DOCTYPE html>
   h2 span { font-size: .8rem; font-weight: 600; color: var(--muted); border: 1px solid var(--line);
             border-radius: 99px; padding: .1rem .6rem; }
   p { margin: .4rem 0; overflow-wrap: anywhere; white-space: pre-wrap; }
-  .finding { border-left: 3px solid var(--warn); border-radius: 4px; padding: .4rem .75rem;
-             background: color-mix(in srgb, var(--warn) 9%, transparent); }
-  .finding.secret { border-color: var(--secret); background: color-mix(in srgb, var(--secret) 9%, transparent); }
+  .finding { border-left: 3px solid var(--color); border-radius: 4px; padding: .5rem .75rem; margin: .5rem 0;
+             background: color-mix(in srgb, var(--color) 9%, transparent); overflow-wrap: anywhere; }
   .finding small { display: block; color: var(--muted); }
+  .finding b { color: var(--color); margin-right: .5rem; font-size: .75rem; text-transform: uppercase; }
+  .High { --color: var(--secret); }
+  .Medium { --color: var(--warn); }
+  .Low { --color: var(--accent); }
+  .Info { --color: var(--muted); }
 </style>
 </head>
 <body>
@@ -63,13 +66,9 @@ PAGE = r"""<!DOCTYPE html>
 <script>
 const input = document.querySelector('input'), status = document.getElementById('status'),
       results = document.querySelector('main');
-const SECTIONS = [['Scanning strings.xml', 'Strings'], ['Analyzing AndroidManifest', 'Manifest'],
-                  ['[Crypto Check]', 'Code'], ['[Signature Check]', 'Signature']];
-const FINDING = /^(Warning|Error|Unable)|Potential issue|\[Weak Crypto|\[Hardcoded Secret/;
-const SECRET = /Potential issue|\[Hardcoded Secret/;
-const PROGRESS = /^(Decompiling APK|APK decompiled)/;
+const ORDER = ['Secrets', 'Network', 'Crypto', 'WebView', 'Manifest', 'Code', 'Signature'];
 
-// textContent only: the report holds text taken from the APK, which is untrusted.
+// textContent only: findings hold text taken from the APK, which is untrusted.
 function add(parent, tag, text, className = '') {
   const element = parent.appendChild(document.createElement(tag));
   element.textContent = text;
@@ -77,35 +76,23 @@ function add(parent, tag, text, className = '') {
   return element;
 }
 
-function show(report) {
-  let box, badge, last, count;
-  function open(title) {
-    box = add(results, 'section', '');
-    const heading = add(box, 'h2', title);
-    badge = add(heading, 'span', '0 issues');
-    count = 0;
-    last = null;
-  }
-  for (const line of report.split('\n')) {
-    const text = line.trim();
-    if (!text || PROGRESS.test(text)) continue;
-    const section = SECTIONS.find(([start]) => text.startsWith(start));
-    if (section) {
-      open(section[1]);
-      continue;
-    }
-    if (!box) open('General');
-    if (last && line.startsWith('   ')) {
-      add(last, 'small', text);
-    } else if (FINDING.test(text)) {
-      const shown = text.replace(/^(- |Warning: |\[Weak Crypto Detected\] |\[Hardcoded Secret\] )/, '');
-      last = add(box, 'p', shown, SECRET.test(text) ? 'finding secret' : 'finding');
-      badge.textContent = ++count + (count === 1 ? ' issue' : ' issues');
-    } else {
-      add(box, 'p', text, 'note');
-      last = null;
+// Findings arrive most severe first. Returns how many are not just information.
+function show(findings) {
+  for (const name of ORDER) {
+    const items = findings.filter(item => item.section === name);
+    if (!items.length) continue;
+    const box = add(results, 'section', ''), heading = add(box, 'h2', name),
+          issues = items.filter(item => item.severity !== 'Info').length;
+    add(heading, 'span', issues + (issues === 1 ? ' issue' : ' issues'));
+    for (const item of items) {
+      const card = add(box, 'div', '', 'finding ' + item.severity);
+      add(card, 'b', item.severity);
+      add(card, 'span', item.title);
+      if (item.location) add(card, 'small', item.location);
+      if (item.fix) add(card, 'small', 'Fix: ' + item.fix);
     }
   }
+  return findings.filter(item => item.severity !== 'Info').length;
 }
 
 input.onchange = async () => {
@@ -118,8 +105,7 @@ input.onchange = async () => {
     const response = await fetch('/scan', {method: 'POST', headers: {'X-AndroScope': '1'}, body: file});
     const text = await response.text();
     if (!response.ok) throw new Error(text);
-    show(text);
-    const total = results.querySelectorAll('.finding').length;
+    const total = show(JSON.parse(text));
     status.textContent = file.name + ': ' + total + (total === 1 ? ' issue found.' : ' issues found.');
   } catch (error) {
     status.textContent = 'Scan failed.';
@@ -135,12 +121,12 @@ input.onchange = async () => {
 
 def scan(apk_path):
     """
-    Run the command line scanner and return (succeeded, report).
+    Run the command line scanner. Return (True, findings as JSON) or (False, error text).
     """
     try:
         result = subprocess.run(
-            [sys.executable, MAIN, apk_path],
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            [sys.executable, MAIN, "--json", apk_path],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             env={**os.environ, "PYTHONIOENCODING": "utf-8"},
             encoding="utf-8", errors="replace",
             # shortcut: kills main.py only, a hung apktool may live on; kill the process group if seen.
@@ -148,9 +134,9 @@ def scan(apk_path):
         )
     except subprocess.TimeoutExpired:
         return False, "The scan took too long and was stopped."
-    # Drop the temporary folder from file paths.
-    report = re.sub(r"(?<=found in file: ).*?decompiled_app[\\/]", "", result.stdout)
-    return result.returncode == 0, report
+    if result.returncode != 0:
+        return False, result.stderr
+    return True, result.stdout
 
 class Handler(BaseHTTPRequestHandler):
     def reply(self, status, text, content_type="text/plain"):
@@ -189,7 +175,10 @@ class Handler(BaseHTTPRequestHandler):
                     f.write(chunk)
                     remaining -= len(chunk)
             succeeded, report = scan(apk_path)
-        self.reply(200 if succeeded else 500, report)
+        if succeeded:
+            self.reply(200, report, "application/json")
+        else:
+            self.reply(500, report)
 
 def main():
     parser = argparse.ArgumentParser(description="Local web page for AndroScope")
