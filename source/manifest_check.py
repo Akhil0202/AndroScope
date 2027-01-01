@@ -1,5 +1,31 @@
 import xml.etree.ElementTree as ET
 
+ANDROID_NS = '{http://schemas.android.com/apk/res/android}'
+
+def check_application_flags(root):
+    """
+    Check the <application> element for risky settings.
+    """
+    application = root.find('application')
+    if application is None:
+        return
+
+    if application.get(ANDROID_NS + 'debuggable') == "true":
+        print("Warning: android:debuggable is true. A debugger can be attached and app data read.")
+
+    # allowBackup is true when the attribute is absent.
+    if application.get(ANDROID_NS + 'allowBackup') != "false":
+        print("Warning: android:allowBackup is not disabled. App data may be copied out through backups.")
+
+    cleartext = application.get(ANDROID_NS + 'usesCleartextTraffic')
+    if cleartext == "true":
+        print("Warning: android:usesCleartextTraffic is true. The app allows unencrypted traffic such as HTTP.")
+    elif cleartext is None:
+        print("Info: android:usesCleartextTraffic is not set. Cleartext traffic is allowed by default "
+              "if the app targets Android 8.1 (API 27) or lower.")
+    if application.get(ANDROID_NS + 'networkSecurityConfig'):
+        print("Info: A network security config is present and can override the cleartext setting. Review it.")
+
 def analyze_manifest(manifest_path):
     try:
         tree = ET.parse(manifest_path)
@@ -35,6 +61,8 @@ def analyze_manifest(manifest_path):
                              'android.permission.RECORD_AUDIO']
         if perm_name in overly_permissive:
             print(f"\nWarning: Overly permissive permission detected: {perm_name}")
+
+    check_application_flags(root)
 
     # Example: Check for exported components
     components = []
