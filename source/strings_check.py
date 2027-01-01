@@ -1,4 +1,14 @@
+import re
 import xml.etree.ElementTree as ET
+
+# Values that look like secrets, whatever the resource is called.
+SECRET_VALUE_PATTERNS = {
+    'Google API key': re.compile(r'AIza[0-9A-Za-z_-]{35}'),
+    'Firebase database URL': re.compile(r'https://[a-z0-9.-]+\.(?:firebaseio\.com|firebasedatabase\.app)', re.IGNORECASE),
+    'AWS access key ID': re.compile(r'AKIA[0-9A-Z]{16}'),
+    'Stripe live secret key': re.compile(r'sk_live_[0-9A-Za-z]{16,}'),
+    'private key': re.compile(r'-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----'),
+}
 
 def is_credential_tag(resource_name):
     """
@@ -20,7 +30,7 @@ def is_credential_tag(resource_name):
 def scan_strings_xml(strings_xml_path):
     """
     Parse strings.xml and scan for potential hardcoded credentials by examining
-    the resource names (tag names) rather than their values.
+    both the resource names and their values.
     """
     try:
         tree = ET.parse(strings_xml_path)
@@ -30,11 +40,15 @@ def scan_strings_xml(strings_xml_path):
         return
 
     vulnerabilities_found = False
-    print("\nScanning strings.xml for potential hardcoded credentials (based on tag names):")
+    print("\nScanning strings.xml for potential hardcoded credentials (names and values):")
     for string in root.findall('string'):
         resource_name = string.attrib.get('name', '')
+        value = ''.join(string.itertext())
+        reasons = [label for label, regex in SECRET_VALUE_PATTERNS.items() if regex.search(value)]
         if resource_name and is_credential_tag(resource_name):
+            reasons.insert(0, 'suspicious name')
+        if reasons:
             vulnerabilities_found = True
-            print(f"  - Potential issue in '{resource_name}': {string.text}")
+            print(f"  - Potential issue in '{resource_name}' ({', '.join(reasons)}): {value}")
     if not vulnerabilities_found:
         print("No hardcoded credentials found in strings.xml.")

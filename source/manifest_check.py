@@ -22,7 +22,7 @@ def analyze_manifest(manifest_path):
                              'android.permission.INTERNET',
                              'android.permission.SEND_SMS',
                              'android.permission.READ_SMS',
-                             'android.permission.RECIEVE_SMS',
+                             'android.permission.RECEIVE_SMS',
                              'android.permission.READ_CONTACTS',
                              'android.permission.WRITE_CONTACTS',
                              'android.permission.READ_PHONE_STATE',
@@ -39,6 +39,7 @@ def analyze_manifest(manifest_path):
     # Example: Check for exported components
     components = []
     components.extend(root.findall('.//activity'))
+    components.extend(root.findall('.//activity-alias'))
     components.extend(root.findall('.//service'))
     components.extend(root.findall('.//receiver'))
     components.extend(root.findall('.//provider'))
@@ -52,7 +53,7 @@ def analyze_manifest(manifest_path):
             print(f"Warning: Component '{comp_name}' is missing the 'android:exported' attribute.")
 
     # Example: Check for insecure intent filters (this can be expanded with more logic)
-    for activity in root.findall('.//activity'):
+    for activity in root.findall('.//activity') + root.findall('.//activity-alias'):
         intent_filters = activity.findall('intent-filter')
         if intent_filters:
             for i_filter in intent_filters:

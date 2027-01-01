@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 import argparse
+import shutil
 import subprocess
+import sys
 import tempfile
 import os
 import xml.etree.ElementTree as ET
@@ -15,12 +17,17 @@ def decompile_apk(apk_path, output_dir):
     """
     Decompile the APK using Apktool.
     """
-    command = f'apktool d "{apk_path}" -o "{output_dir}" -f'
+    apktool = shutil.which("apktool")
+    if apktool is None:
+        print("Error: apktool not found. Please ensure it is installed and available in your PATH.")
+        sys.exit(1)
+    # No shell, so characters in the APK's file name are never run as commands.
+    # The absolute path stops a name starting with '-' being read as an option.
+    command = [apktool, "d", os.path.abspath(apk_path), "-o", output_dir, "-f"]
     try:
         subprocess.run(
             command,
             check=True,
-            shell=True,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE
@@ -28,11 +35,18 @@ def decompile_apk(apk_path, output_dir):
         print(f"APK decompiled successfully into {output_dir}")
     except subprocess.CalledProcessError as e:
         print("Error during APK decompilation:")
-        print(e.stderr.decode())
-        exit(1)
-    except subprocess.TimeoutExpired:
-        print("Decompilation timed out.")
-        exit(1)
+        print(e.stderr.decode(errors="replace"))
+        sys.exit(1)
+
+def get_smali_dirs(decompile_output_dir):
+    """
+    Return every smali folder: smali, plus smali_classes2 and so on for multidex apps.
+    """
+    return sorted(
+        os.path.join(decompile_output_dir, name)
+        for name in os.listdir(decompile_output_dir)
+        if name == "smali" or name.startswith("smali_classes")
+    )
 
 def get_app_package_prefix(manifest_path):
     """
@@ -76,7 +90,7 @@ def main():
         # Define paths to common files
         manifest_path = os.path.join(decompile_output_dir, "AndroidManifest.xml")
         strings_xml_path = os.path.join(decompile_output_dir, "res", "values", "strings.xml")
-        smali_dir = os.path.join(decompile_output_dir, "smali")
+        smali_dirs = get_smali_dirs(decompile_output_dir)
 
         # Automatically extract app package prefix from AndroidManifest.xml
         app_package_prefix = None
@@ -102,8 +116,8 @@ def main():
                 else:
                     print("Error: AndroidManifest.xml not found.")
             elif choice == "3":
-                if os.path.exists(smali_dir):
-                    crypto_check.analyze_crypto(smali_dir, app_package_prefix)
+                if smali_dirs:
+                    crypto_check.analyze_crypto(smali_dirs, app_package_prefix)
                 else:
                     print("Error: smali directory not found.")
                 crypto_check.check_apk_signing(args.apk)
@@ -116,8 +130,8 @@ def main():
                     manifest_check.analyze_manifest(manifest_path)
                 else:
                     print("Error: AndroidManifest.xml not found.")
-                if os.path.exists(smali_dir):
-                    crypto_check.analyze_crypto(smali_dir, app_package_prefix)
+                if smali_dirs:
+                    crypto_check.analyze_crypto(smali_dirs, app_package_prefix)
                 else:
                     print("Error: smali directory not found.")
                 crypto_check.check_apk_signing(args.apk)
