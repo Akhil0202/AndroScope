@@ -11,8 +11,6 @@ import manifest_check
 import strings_check
 import crypto_check
 
-#hiiiii
-
 def decompile_apk(apk_path, output_dir):
     """
     Decompile the APK using Apktool.
@@ -63,18 +61,6 @@ def get_app_package_prefix(manifest_path):
         print("Error extracting package prefix from manifest:", e)
     return None
 
-def display_menu():
-    """
-    Display the main menu and return the user's choice.
-    """
-    print("\nSelect vulnerability checks to perform:")
-    print("1. Strings Check")
-    print("2. Manifest Check")
-    print("3. Crypto & Signature Check")
-    print("4. Run All Checks")
-    print("5. Exit")
-    return input("Enter your choice (1-5): ")
-
 def main():
     parser = argparse.ArgumentParser(
         description="APK Vulnerability Scanner with Modular Checks"
@@ -83,63 +69,40 @@ def main():
     args = parser.parse_args()
 
     with tempfile.TemporaryDirectory() as temp_dir:
+        # Tools only see this fixed name: on Windows they are .bat files, where
+        # characters like '&' in the user's file name could run commands.
+        apk_path = os.path.join(temp_dir, "app.apk")
+        try:
+            shutil.copyfile(args.apk, apk_path)
+        except OSError as e:
+            print(f"Error: cannot read APK: {e}")
+            sys.exit(1)
+
         decompile_output_dir = os.path.join(temp_dir, "decompiled_app")
         print("Decompiling APK...")
-        decompile_apk(args.apk, decompile_output_dir)
+        decompile_apk(apk_path, decompile_output_dir)
 
-        # Define paths to common files
         manifest_path = os.path.join(decompile_output_dir, "AndroidManifest.xml")
         strings_xml_path = os.path.join(decompile_output_dir, "res", "values", "strings.xml")
         smali_dirs = get_smali_dirs(decompile_output_dir)
 
-        # Automatically extract app package prefix from AndroidManifest.xml
+        if os.path.exists(strings_xml_path):
+            strings_check.scan_strings_xml(strings_xml_path)
+        else:
+            print("Error: strings.xml file not found.")
+
         app_package_prefix = None
         if os.path.exists(manifest_path):
             app_package_prefix = get_app_package_prefix(manifest_path)
-            if app_package_prefix:
-                print(f"App package prefix (for filtering): {app_package_prefix}")
-            else:
-                print("Unable to extract package prefix from manifest; proceeding without filtering.")
+            manifest_check.analyze_manifest(manifest_path)
         else:
-            print("Error: AndroidManifest.xml not found in the decompiled APK structure.")
+            print("Error: AndroidManifest.xml not found.")
 
-        while True:
-            choice = display_menu()
-            if choice == "1":
-                if os.path.exists(strings_xml_path):
-                    strings_check.scan_strings_xml(strings_xml_path)
-                else:
-                    print("Error: strings.xml file not found.")
-            elif choice == "2":
-                if os.path.exists(manifest_path):
-                    manifest_check.analyze_manifest(manifest_path)
-                else:
-                    print("Error: AndroidManifest.xml not found.")
-            elif choice == "3":
-                if smali_dirs:
-                    crypto_check.analyze_crypto(smali_dirs, app_package_prefix)
-                else:
-                    print("Error: smali directory not found.")
-                crypto_check.check_apk_signing(args.apk)
-            elif choice == "4":
-                if os.path.exists(strings_xml_path):
-                    strings_check.scan_strings_xml(strings_xml_path)
-                else:
-                    print("Error: strings.xml file not found.")
-                if os.path.exists(manifest_path):
-                    manifest_check.analyze_manifest(manifest_path)
-                else:
-                    print("Error: AndroidManifest.xml not found.")
-                if smali_dirs:
-                    crypto_check.analyze_crypto(smali_dirs, app_package_prefix)
-                else:
-                    print("Error: smali directory not found.")
-                crypto_check.check_apk_signing(args.apk)
-            elif choice == "5":
-                print("Exiting vulnerability scanner.")
-                break
-            else:
-                print("Invalid choice. Please try again.")
+        if smali_dirs:
+            crypto_check.analyze_crypto(smali_dirs, app_package_prefix)
+        else:
+            print("Error: smali directory not found.")
+        crypto_check.check_apk_signing(apk_path)
 
 if __name__ == "__main__":
     main()

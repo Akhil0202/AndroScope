@@ -1,3 +1,5 @@
+import os
+import re
 import xml.etree.ElementTree as ET
 
 ANDROID_NS = '{http://schemas.android.com/apk/res/android}'
@@ -26,6 +28,25 @@ def check_application_flags(root):
     if application.get(ANDROID_NS + 'networkSecurityConfig'):
         print("Info: A network security config is present and can override the cleartext setting. Review it.")
 
+RISKY_PERMISSIONS = {'android.permission.' + name for name in (
+    'READ_EXTERNAL_STORAGE', 'WRITE_EXTERNAL_STORAGE', 'SEND_SMS', 'READ_SMS', 'RECEIVE_SMS',
+    'READ_CONTACTS', 'WRITE_CONTACTS', 'READ_PHONE_STATE', 'READ_CALL_LOG', 'WRITE_CALL_LOG',
+    'ACCESS_FINE_LOCATION', 'ACCESS_COARSE_LOCATION', 'SYSTEM_ALERT_WINDOW', 'CAMERA', 'RECORD_AUDIO')}
+
+def get_target_sdk(manifest_path, root):
+    """
+    Apktool usually moves targetSdkVersion out of the manifest into apktool.yml.
+    """
+    uses_sdk = root.find('uses-sdk')
+    if uses_sdk is not None and uses_sdk.get(ANDROID_NS + 'targetSdkVersion', '').isdigit():
+        return int(uses_sdk.get(ANDROID_NS + 'targetSdkVersion'))
+    try:
+        with open(os.path.join(os.path.dirname(manifest_path), 'apktool.yml'), encoding='utf-8', errors='ignore') as f:
+            match = re.search(r"targetSdkVersion:\D*(\d+)", f.read())
+    except OSError:
+        return None
+    return int(match.group(1)) if match else None
+
 def analyze_manifest(manifest_path):
     try:
         tree = ET.parse(manifest_path)
@@ -36,56 +57,30 @@ def analyze_manifest(manifest_path):
 
     print("\nAnalyzing AndroidManifest.xml for misconfigurations...\n")
 
-    # Example: Check for overly permissive permissions
     print("List of permission granted:")
-    for perm in root.findall('uses-permission'):
-        perm_name = perm.attrib.get('{http://schemas.android.com/apk/res/android}name', '')
+    permissions = [perm.get(ANDROID_NS + 'name', '') for perm in root.findall('uses-permission')]
+    for perm_name in permissions:
         print(perm_name)
-    for perm in root.findall('uses-permission'):
-        perm_name = perm.attrib.get('{http://schemas.android.com/apk/res/android}name', '')
-        overly_permissive = ['android.permission.READ_EXTERNAL_STORAGE',
-                             'android.permission.WRITE_EXTERNAL_STORAGE',
-                             'android.permission.INTERNET',
-                             'android.permission.SEND_SMS',
-                             'android.permission.READ_SMS',
-                             'android.permission.RECEIVE_SMS',
-                             'android.permission.READ_CONTACTS',
-                             'android.permission.WRITE_CONTACTS',
-                             'android.permission.READ_PHONE_STATE',
-                             'android.permission.READ_CALL_LOG',
-                             'android.permission.WRITE_CALL_LOG',
-                             'android.permission.ACCESS_FINE_LOCATION',
-                             'android.permission.ACCESS_COARSE_LOCATION',
-                             'android.permission.SYSTEM_ALERT_WINDOW',
-                             'android.permission.CAMERA',
-                             'android.permission.RECORD_AUDIO']
-        if perm_name in overly_permissive:
+    for perm_name in permissions:
+        if perm_name in RISKY_PERMISSIONS:
             print(f"\nWarning: Overly permissive permission detected: {perm_name}")
 
     check_application_flags(root)
 
-    # Example: Check for exported components
-    components = []
-    components.extend(root.findall('.//activity'))
-    components.extend(root.findall('.//activity-alias'))
-    components.extend(root.findall('.//service'))
-    components.extend(root.findall('.//receiver'))
-    components.extend(root.findall('.//provider'))
-
-    for comp in components:
-        comp_name = comp.attrib.get('{http://schemas.android.com/apk/res/android}name', 'unknown')
-        exported = comp.attrib.get('{http://schemas.android.com/apk/res/android}exported')
-        if exported == "true":
-            print(f"Warning: Component '{comp_name}' is exported.")
-        elif exported is None:
-            print(f"Warning: Component '{comp_name}' is missing the 'android:exported' attribute.")
-
-    # Example: Check for insecure intent filters (this can be expanded with more logic)
-    for activity in root.findall('.//activity') + root.findall('.//activity-alias'):
-        intent_filters = activity.findall('intent-filter')
-        if intent_filters:
-            for i_filter in intent_filters:
-                # Custom logic to detect insecure intent filters goes here.
-                print(f"Info: Activity '{activity.attrib.get('{http://schemas.android.com/apk/res/android}name', 'unknown')}' has intent filters.")
-
-
+    target_sdk = get_target_sdk(manifest_path, root)
+    for tag in ('activity', 'activity-alias', 'service', 'receiver', 'provider'):
+        for comp in root.findall('.//' + tag):
+            comp_name = comp.get(ANDROID_NS + 'name', 'unknown')
+            exported = comp.get(ANDROID_NS + 'exported')
+            if exported == "true":
+                print(f"Warning: Component '{comp_name}' is exported.")
+            elif exported is None:
+                # Without the attribute, only an intent filter exports a component,
+                # except providers in apps targeting API 16 or lower.
+                if tag == 'provider':
+                    implicit = target_sdk is not None and target_sdk <= 16
+                else:
+                    implicit = comp.find('intent-filter') is not None
+                if implicit:
+                    print(f"Warning: Component '{comp_name}' is exported by default "
+                          "(no 'android:exported' attribute).")

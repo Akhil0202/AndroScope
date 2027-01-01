@@ -3,6 +3,8 @@ import re
 import shutil
 import subprocess
 
+from strings_check import SECRET_VALUE_PATTERNS
+
 WEAK_ALGOS = {
     'md5': 'MD5 is weak due to collision vulnerabilities. An attacker might generate collisions to forge data or signatures.',
     'sha1': 'SHA1 is vulnerable to collision attacks. Exploitation may allow signature forgery or data tampering.',
@@ -12,7 +14,8 @@ WEAK_ALGOS = {
     'md5withrsa': 'Using MD5 with RSA is insecure because MD5 is compromised, potentially allowing forged signatures.',
     'sha1withrsa': 'SHA1withRSA is considered weak due to SHA1 vulnerabilities, risking signature forgery.',
     'xor': 'XOR encryption is insecure if the key is reused or predictable. An attacker can use known-plaintext or frequency analysis to recover the plaintext and potentially the key.',
-    'caesar': 'Caesar cipher is a basic substitution cipher that is trivially breakable by brute force (only 25 shifts exist).'
+    'caesar': 'Caesar cipher is a basic substitution cipher that is trivially breakable by brute force (only 25 shifts exist).',
+    'aes-ecb': 'ECB mode encrypts equal blocks to equal output, so patterns in the data stay visible.'
 }
 
 # Regex to detect potential key strings (e.g., hexadecimal keys)
@@ -31,10 +34,16 @@ ALGO_PATTERNS = {
         'sha1withrsa': 'sha1 ?withrsa',
         'xor': 'xor',
         'caesar': 'caesar',
+        'aes-ecb': r'aes(?:_\d+)?/ecb',
     }.items()
 }
+# Only as a cipher name: 'des' is also an ordinary word in French and Spanish.
+ALGO_PATTERNS['des'] = re.compile(r'^des(?=$|/)|anddes(?![a-z0-9])|\bdeskeyspec\b', re.IGNORECASE)
 STRING_REGEX = re.compile(r'"((?:[^"\\]|\\.)*)"')
 CAMEL_CASE_REGEX = re.compile(r'(?<=[a-z])(?=[A-Z])')
+# shortcut: library code is recognised by folder only, so code hidden under these
+# names is missed; match known libraries by content if that matters.
+LIBRARY_DIRS = ('android/', 'androidx/', 'kotlin/', 'kotlinx/', 'com/google/')
 
 def find_weak_algos(line):
     """
@@ -47,24 +56,38 @@ def find_weak_algos(line):
         texts = [parts[1]]
     # Search each text as written and with camelCase split: 'xorEncrypt' -> 'xor Encrypt'.
     texts += [CAMEL_CASE_REGEX.sub(' ', text) for text in texts]
-    return [algo for algo, regex in ALGO_PATTERNS.items()
-            if any(regex.search(text) for text in texts)]
+    algos = [algo for algo, regex in ALGO_PATTERNS.items()
+             if any(regex.search(text) for text in texts)]
+    # Platform methods such as BigInteger.xor are arithmetic, not encryption.
+    if 'xor' in algos and parts[0].startswith('invoke-') and '}, Ljava/' in line:
+        algos.remove('xor')
+    return algos
+
+def find_secrets(line):
+    """
+    Return (kind, value) for each string literal in a smali line that looks like a secret.
+    """
+    return [(label, value) for value in STRING_REGEX.findall(line)
+            for label, regex in SECRET_VALUE_PATTERNS.items() if regex.search(value)]
 
 def analyze_crypto(smali_dirs, app_package_prefix=None):
     """
-    Recursively scan the smali directories for weak cryptographic algorithms.
-    If app_package_prefix is provided, only scan files whose path contains that string.
+    Scan the smali directories for weak cryptographic algorithms and hardcoded secrets.
+    Library folders are skipped, except the app's own package.
     """
-    print("\n[Crypto Check] Analyzing smali code for weak cryptographic algorithms...")
+    print("\n[Crypto Check] Analyzing smali code for weak cryptographic algorithms and secrets...")
     found = False
-    walk = (entry for smali_dir in smali_dirs for entry in os.walk(smali_dir))
-    for root_dir, dirs, files in walk:
+    scanned = skipped = 0
+    walk = ((smali_dir, entry) for smali_dir in smali_dirs for entry in os.walk(smali_dir))
+    for smali_dir, (root_dir, dirs, files) in walk:
         for file in files:
             if not file.endswith(".smali"):
                 continue
             file_path = os.path.join(root_dir, file)
-            # If an app package prefix is provided, only scan files that belong to the app.
-            if app_package_prefix and app_package_prefix not in file_path.replace("\\", "/"):
+            relative = os.path.relpath(file_path, smali_dir).replace("\\", "/")
+            own = app_package_prefix and relative.startswith(app_package_prefix + "/")
+            if relative.startswith(LIBRARY_DIRS) and not own:
+                skipped += 1
                 continue
             try:
                 with open(file_path, 'r', encoding='utf-8', errors='ignore') as f:
@@ -72,7 +95,11 @@ def analyze_crypto(smali_dirs, app_package_prefix=None):
             except Exception as e:
                 print(f"Error reading file {file_path}: {e}")
                 continue
+            scanned += 1
             for idx, line in enumerate(lines):
+                for label, value in find_secrets(line):
+                    found = True
+                    print(f"\n[Hardcoded Secret] {label} found in file: {file_path} (line {idx+1}): {value}")
                 for algo in find_weak_algos(line):
                     found = True
                     print(f"\n[Weak Crypto Detected] '{algo.upper()}' found in file: {file_path} (line {idx+1})")
@@ -82,8 +109,11 @@ def analyze_crypto(smali_dirs, app_package_prefix=None):
                         print("   Potential key(s) found:")
                         for k in keys:
                             print(f"      {k}")
-    if not found:
-        print("No weak cryptographic algorithms were detected in the smali code.")
+    print(f"\nScanned {scanned} smali files, skipped {skipped} library files.")
+    if not scanned:
+        print("Warning: no app code was scanned, so this is not a clean result.")
+    elif not found:
+        print("No weak cryptographic algorithms or secrets were detected in the scanned code.")
 
 def check_apk_signing(apk_path):
     """
