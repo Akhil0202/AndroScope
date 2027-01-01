@@ -27,6 +27,13 @@ Or use the web page: run this, open http://127.0.0.1:8000 and upload an APK.
 
 All checks run in one go. Common library folders (`androidx`, `kotlin`, `com/google` and so on) are not scanned.
 
+## Re-sign an APK
+Decompiles the app, rebuilds it and signs it with your own key, for testing apps you are allowed to modify. It never runs as part of a scan. It also needs `zipalign` and `keytool` on your PATH.
+
+    python source/resign.py path/to/app.apk
+
+In the web page, choose "Re-sign with my key" in the drop-down. The key is created at `~/.androscope/resign.keystore` on first use. Split APKs are not handled.
+
 Self-check:
 
     python source/test_checks.py

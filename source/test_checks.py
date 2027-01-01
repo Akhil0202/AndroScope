@@ -1,5 +1,6 @@
 """Self-check: python source/test_checks.py"""
 import os
+import shutil
 import tempfile
 import threading
 import urllib.error
@@ -9,6 +10,7 @@ from http.server import ThreadingHTTPServer
 import code_check
 import crypto_check
 import manifest_check
+import resign
 import strings_check
 import web
 
@@ -95,6 +97,18 @@ enable = 'invoke-virtual {v0, v1}, Landroid/webkit/WebSettings;->setJavaScriptEn
 assert titles(method('a()V', 'const/4 v1, 0x1', enable))
 assert not titles(method('a()V', 'const/4 v1, 0x0', enable))
 assert titles(method('a()V', 'invoke-direct {v0}, Ljava/util/Random;-><init>()V'))
+
+# The signing key is created once and never replaced.
+if shutil.which('keytool'):
+    os.environ.setdefault(resign.PASSWORD_VARIABLE, resign.DEFAULT_PASSWORD)
+    with tempfile.TemporaryDirectory() as temp:
+        keystore = os.path.join(temp, 'new', 'k.keystore')
+        resign.ensure_keystore(keystore)
+        with open(keystore, 'rb') as f:
+            first = f.read()
+        resign.ensure_keystore(keystore)
+        with open(keystore, 'rb') as f:
+            assert first and f.read() == first
 
 # The web page must refuse requests that another website could make.
 web.scan = lambda apk_path: (True, open(apk_path).read())  # stub
