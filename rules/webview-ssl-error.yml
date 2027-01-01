@@ -1,0 +1,16 @@
+rules:
+  - id: webview-ssl-error-proceed
+    languages: [java]
+    severity: ERROR
+    message: >-
+      onReceivedSslError calls proceed(), so the WebView loads pages with invalid certificates
+      and an attacker on the network can read or change the traffic. Call cancel() instead.
+    metadata:
+      cwe: "CWE-295: Improper Certificate Validation"
+    patterns:
+      # The parameter names differ in decompiled code, so they are metavariables.
+      - pattern-inside: |
+          void onReceivedSslError(WebView $VIEW, SslErrorHandler $HANDLER, SslError $ERROR) {
+            ...
+          }
+      - pattern: $HANDLER.proceed()
