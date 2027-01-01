@@ -16,6 +16,10 @@ Requires Python 3, with `apktool` and `apksigner` on your PATH.
 
     python source/main.py path/to/app.apk
 
+Or use the web page: run this, open http://127.0.0.1:8000 and upload an APK.
+
+    python source/web.py
+
 All checks run in one go. Common library folders (`androidx`, `kotlin`, `com/google` and so on) are not scanned.
 
 Self-check:

@@ -3,9 +3,14 @@ import contextlib
 import io
 import os
 import tempfile
+import threading
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
 
 import crypto_check
 import manifest_check
+import web
 
 def output(function, *args):
     buffer = io.StringIO()
@@ -49,5 +54,27 @@ with tempfile.TemporaryDirectory() as temp:
     assert 'Filtered' in result and 'Private' not in result and 'Old' not in result, result
     write(os.path.join(temp, 'apktool.yml'), "sdkInfo:\n  targetSdkVersion: '16'\n")
     assert "'Old' is exported" in output(manifest_check.analyze_manifest, manifest)
+
+# The web page must refuse requests that another website could make.
+web.scan = lambda apk_path: (True, open(apk_path).read())
+web.Handler.log_message = lambda *args: None
+server = ThreadingHTTPServer(('127.0.0.1', 0), web.Handler)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+
+def post(headers):
+    url = f'http://127.0.0.1:{server.server_address[1]}/scan'
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, b'apk bytes', headers)) as response:
+            return response.status, response.read().decode()
+    except urllib.error.HTTPError as e:
+        return e.code, ''
+
+# Skip any proxy set in the environment for these local requests.
+urllib.request.install_opener(urllib.request.build_opener(urllib.request.ProxyHandler({})))
+assert post({'X-AndroScope': '1'}) == (200, 'apk bytes')
+assert post({})[0] == 403
+assert post({'X-AndroScope': '1', 'Host': 'evil.example'})[0] == 403
+server.shutdown()
+server.server_close()
 
 print("OK")
